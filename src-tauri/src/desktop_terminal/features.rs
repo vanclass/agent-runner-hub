@@ -223,7 +223,7 @@ impl Features {
             || matches!(r.operation.as_str(), "session_config.apply" | "session_config.select_provider"
                 | "session_config.reserve_provider" | "session_config.confirm_reservation"
                 | "work.submit" | "brief.stage" | "run.invoke")
-            || r.operation == "recovery.adopt"
+            || matches!(r.operation.as_str(), "recovery.adopt" | "recovery.recover")
             || (r.operation == "workload.detach" && request.operation() == "workload.detach.inspect")
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),

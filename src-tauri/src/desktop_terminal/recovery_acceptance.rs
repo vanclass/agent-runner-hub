@@ -12,12 +12,16 @@ fn installed_connected_recovery_observation() {
     let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     let request = features::Request::Recovery(recovery::Request::Current { api_version: 1 });
-    while !session.control_snapshot().unwrap().features.supports(&request) {
+    while {
+        let snapshot = session.control_snapshot().unwrap();
+        snapshot.state != "ready" || !snapshot.features.supports(&request)
+    } {
         assert!(Instant::now() < deadline, "Installed connected recovery capability unavailable");
         harness.pump_for(Duration::from_millis(30));
     }
-    let features::Admission::Submitted { id: request_id, generation } = session.control_feature(request).unwrap()
-        else { panic!("Authenticated recovery.current not admitted") };
+    let admission = session.control_feature(request).unwrap();
+    let features::Admission::Submitted { id: request_id, generation } = admission
+        else { panic!("Authenticated recovery.current not admitted: {admission:?}") };
     loop {
         let snapshot = session.control_snapshot().unwrap();
         assert_eq!(snapshot.features.generation, generation);

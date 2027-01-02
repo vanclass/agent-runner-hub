@@ -809,7 +809,14 @@ impl Protocol {
         if finished && pending.feature.as_ref().and_then(features::Request::recovery_mutation).is_some() {
             // Successor hello is only identity evidence. Fresh observe reestablishes readiness
             // after the original request has delivered its verified final result.
-            if self.snapshot.state == "connecting" { self.schedule_observation(); }
+            let recovered = self.snapshot.features.results.iter().any(|result| result.id == id
+                && result.state == "accepted" && matches!(&result.reply,
+                    Some(features::Response::Recovery(reply)) if reply.recovery_status.as_deref() == Some("recovered")));
+            if self.snapshot.state == "connecting" || recovered {
+                // Recovery receipts identify the workload, but do not carry effective session settings.
+                self.observation_request_cutoff = self.next;
+                self.schedule_observation();
+            }
         }
         if let Some(result) = self.snapshot.results.iter_mut().find(|r| r.id == id) {
             result.state = state.into();

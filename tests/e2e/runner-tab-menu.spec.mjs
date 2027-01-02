@@ -319,8 +319,11 @@ async function installDetach(page, mode, available = true, connected = true, nam
         const uncertain = request.operation === 'recovery.recover' && fixture.uncertainRecovery;
         const reply = request.operation === 'recovery.current' ? fixture.connectedResult()
           : request.operation === 'recovery.observe' ? { ...lifecycle, ...fixture.eligibility }
-          : { reference, run_mode: mode, recovery_status: uncertain ? 'partial' : 'recovered', outcome_unknown: !!uncertain };
-        if (request.operation === 'recovery.recover' && !uncertain && !fixture.delayed) {
+          : fixture.occupied ? { reference, recovery_status: 'blocked', outcome_unknown: false, code: 'RECOVERY_IN_USE',
+            actual_result: 'Claim held by another Runner' }
+          : { reference, run_mode: mode, recovery_status: uncertain ? 'partial' : 'recovered', outcome_unknown: !!uncertain,
+            ...(uncertain && { code: 'RECOVERY_DISCOVERY_INCOMPLETE', actual_result: 'Target lookup interrupted' }) };
+        if (request.operation === 'recovery.recover' && !uncertain && !fixture.delayed && !fixture.occupied) {
           fixture.connected = true;
           c.activity = 'suspended';
           fixture.publishWork?.(mode === 'task-run' ? 'task_suspension' : 'issue', 4);
@@ -328,7 +331,7 @@ async function installDetach(page, mode, available = true, connected = true, nam
           f.notify(id, 'recovery.changed', fixture.connectedResult());
         }
         const response = { id: 5000 + fixture.recovery.length, feature: 'recovery', operation: request.operation,
-          admission: 'queued', state: uncertain ? 'outcome-unknown' : 'accepted', phase: 'completed', reply };
+          admission: 'queued', state: uncertain ? 'outcome-unknown' : fixture.occupied ? 'rejected' : 'accepted', phase: 'completed', reply };
         if (request.operation === 'recovery.recover' && fixture.delayed)
           Object.assign(response, { phase: 'queued', state: 'outcome-unknown', reply: undefined });
         c.features.results.push(response);
@@ -1377,15 +1380,21 @@ for (const [mode, outcome, reserved] of [['task-run', 'detached'], ['issue-run',
         const menu = await openTabMenu(target);
         const action = menu.locator('[data-context-item="recoverLast"]');
         await expect(action).toBeVisible();
-        await page.evaluate(() => { window.__detach.eligibility = { ownership: 'in_use', disposition: 'in_use' }; });
+        await page.evaluate(() => { window.__detach.occupied = true; });
         await action.click();
-        await expect(page.locator('.runner-output-diagnostic')).toContainText('no longer verified');
-        expect(await page.evaluate(() => window.__detach.recovery.some(request => request.operation === 'recovery.recover'))).toBe(false);
-        await page.evaluate(() => { delete window.__detach.eligibility; });
+        const diagnostic = page.locator('.runner-output-diagnostic');
+        await expect(diagnostic).toContainText('RECOVERY_IN_USE');
+        await expect(diagnostic).toContainText('Claim held by another Runner');
+        expect((await saved()).tab.detachedRecovery).toEqual({ reference, state: 'detached' });
+        expect(await page.evaluate(() => window.__detach.recovery.filter(request =>
+          request.operation === 'recovery.recover').length)).toBe(1);
+        await page.evaluate(() => { window.__detach.occupied = false; });
       } else {
         await page.evaluate(() => { window.__detach.uncertainRecovery = true; });
         await tabAction(target, 'recoverLast');
         await expect(page.locator('.runner-output-diagnostic')).toContainText('Recovery outcome is unknown');
+        await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_DISCOVERY_INCOMPLETE');
+        await expect(page.locator('.runner-output-diagnostic')).toContainText('Target lookup interrupted');
         expect((await saved()).tab.detachedRecovery).toEqual({ reference, state: 'recovering' });
         await page.evaluate(() => { window.__detach.uncertainRecovery = false; });
       }

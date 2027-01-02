@@ -998,9 +998,14 @@ async function selectedIssueRecovery({ hub, root, open, record, destination }) {
     history: { baseY, rows, count: diagnostics.length, tail: full.slice(-350) } };
 }
 
-async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture) {
-  const exact = ({ recovery_readiness: readiness }) => {
-    if (!readiness?.reference || readiness.disposition !== 'suspended' || readiness.ownership !== 'available')
+async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture, incomplete) {
+  const captures = await fs.mkdtemp(path.resolve('temp/native-probe/issue-recovery-'));
+  const capture = name => hub.browser.saveScreenshot(path.join(captures, name + '.png'));
+  console.log('Recovery captures', captures);
+  const exact = candidate => {
+    const readiness = candidate.recovery_readiness;
+    const expected = incomplete && candidate === record ? 'incomplete' : 'suspended';
+    if (!readiness?.reference || readiness.disposition !== expected || readiness.ownership !== 'available')
       throw new BlockedPrerequisite('The installed Runner did not expose an eligible Issue recovery reference. '
         + JSON.stringify(readiness));
     return readiness.reference;
@@ -1020,7 +1025,9 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
   await hub.wait(() => hub.dom.state(ready), 'Retry checkpoint did not offer immediate restart');
   assert.equal((await hub.dom.state(ready)).text, 'Restart');
   await hub.dom.key('.hub-context-menu', 'Escape');
+  await capture('connected');
   const detached = await verifyTabDetach(hub, root, record.original);
+  await capture('detached');
   const exportLabel = async () => {
     await hub.tabs.openMenu(tab);
     const label = (await hub.dom.state('.hub-context-menu [data-context-item="export"] .hub-context-menu-detail'))?.text;
@@ -1028,7 +1035,11 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
     return label;
   };
   assert.equal(await exportLabel(), record.original);
+  await hub.edit('mode', 'task-run');
+  await hub.wait(async () => (await hub.field('mode')).value === 'task-run', 'Detached tab did not switch to Task Run');
+  await capture('task-mode');
   await recoverLastInTab(hub, root, exact(record));
+  await hub.wait(async () => (await hub.field('mode')).value === 'issue-run', 'Recovery did not restore Issue Run');
   const stopped = await visibleConnection(hub.browser, root);
   assert.equal(stopped.snapshot.observation.issue_run_execution_ownership?.status, 'absent');
   assert.equal(stopped.session, before.session);
@@ -1038,11 +1049,15 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
     workload: record.original, activity: stopped.snapshot.activity, serial: stopped.snapshot.observationSerial });
   await hub.wait(async () => (await hub.observations.active())?.sidebar === 'suspended',
     'Recovered Issue was not shown as suspended');
+  await capture('recovered');
   await hub.tabs.openMenu(tab);
   await hub.wait(() => hub.dom.state('.hub-context-menu [data-context-item="resume"]'),
     'Suspended Issue lost its continuation action');
   const restart = '.hub-context-menu [data-context-item="ready"]';
-  await hub.wait(() => hub.dom.state(restart), 'Stopped Issue did not offer immediate restart');
+  await hub.wait(() => hub.dom.state(restart), 'Stopped Issue did not offer immediate restart').catch(async error => {
+    await capture('restart-menu');
+    throw new Error(error.message + ' ' + JSON.stringify(await mountedRunner(hub.browser, 'restart-evidence')), { cause: error });
+  });
   assert.equal((await hub.dom.state(restart)).text, 'Restart');
   await hub.dom.click(restart);
   await hub.wait(() => hub.observations.exited(stopped.session), 'Stopped Issue restart did not exit');
@@ -1052,6 +1067,9 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
   assert.notEqual(restored.session, stopped.session);
   await hub.wait(async () => (await hub.observations.snapshot(restored))
     .observation?.issue_run_execution?.issue_run_id === record.original, 'Restart did not restore the Issue');
+  await hub.wait(async () => (await hub.observations.active())?.sidebar === 'suspended',
+    'Restored Issue lost its suspension marker');
+  await capture('restarted');
   await verifyTabDetach(hub, root, record.original);
   await recoverExactInTab(hub, root, exact(next));
   assert.equal(await exportLabel(), next.original);
@@ -1162,20 +1180,24 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
   let fixtureOperation = workloadFixture(root);
   let existingRecord;
   let seedStarted = false;
-  const secondFixture = id === 'issue-tab-detach' ? workloadFixture(root) : undefined;
+  const incomplete = id === 'issue-tab-incomplete';
+  const isolatedIssue = id === 'issue-tab-detach' || incomplete;
+  let secondFixture;
   let fresh;
   async function verifySettlementIsolation() {
     if ((await fixtureOperation('check-settlement-notifications')).configured)
       throw new BlockedPrerequisite('Settle could send through the installed Runner Telegram integration.');
   }
   const ready = async (browser, context) => {
-    if (id === 'workload-existing-recovery') {
+    if (id === 'workload-existing-recovery' || isolatedIssue) {
       const { disposableInstallation } = await import('./project-management.mjs');
-      const staged = await disposableInstallation(root, path.dirname(context.profile), { configureProject: false });
+      const directory = await fs.mkdtemp(path.join(path.dirname(context.profile), 'r-'));
+      const staged = await disposableInstallation(root, directory, { configureProject: false });
       root = staged.root;
       fixtureOperation = workloadFixture(root, { timeout: settlementMs });
       seedStarted = true;
-      existingRecord = await fixtureOperation('selected-actions', id);
+      if (isolatedIssue) secondFixture = workloadFixture(root, { timeout: settlementMs });
+      existingRecord = await fixtureOperation('selected-actions', incomplete ? 'isolated-incomplete' : isolatedIssue ? 'isolated-issue-tab' : id);
     }
     await workloadManagementCase(root).ready(browser);
     if (id === 'workload-actions') await verifySettlementIsolation();
@@ -1183,8 +1205,8 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
   return defineNativeCase({
   id,
   presentation: 'background', configuredRunnerProfile: true,
-  ...(secondFixture && { afterRestart: (browser, before) => recoverLastAfterRestart(browser, root, before) }),
-  ready: secondFixture ? detachedHubReadiness(ready) : ready,
+  ...(isolatedIssue && { afterRestart: (browser, before) => recoverLastAfterRestart(browser, root, before) }),
+  ready: isolatedIssue ? detachedHubReadiness(ready) : ready,
   async afterOwnedExit() {
     if (secondFixture) await secondFixture('cleanup-actions');
     if (seedStarted) return fixtureOperation('cleanup-actions', ...(fresh ? [fresh] : []));
@@ -1212,9 +1234,9 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
       return { snapshots, recovery };
     }
     seedStarted = true;
+    if (isolatedIssue) return verifyIssueDetachAndRecover(hub, root, tab, existingRecord, secondFixture, incomplete);
     if (existingRecord) return selectedIssueRecovery({ hub, root, open, record: existingRecord, destination: tab });
     const record = await fixtureOperation('selected-actions', id);
-    if (secondFixture) return verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture);
     if (id === 'workload-issue-recovery') return selectedIssueRecovery({ hub, root, open, record });
     const observations = {};
     const failures = {};

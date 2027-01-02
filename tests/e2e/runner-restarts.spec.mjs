@@ -311,9 +311,9 @@ for (const kind of ['task', 'issue']) {
   });
 }
 
-async function stoppedIssue(page, started = true, interrupted = false) {
+async function stoppedIssue(page, started = true, interrupted = false, workOwner = 'issue_lifecycle', ownerRevision = 23) {
   await owner(page);
-  await page.evaluate(async ({ started, interrupted }) => {
+  await page.evaluate(async ({ started, interrupted, workOwner, ownerRevision }) => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
     const [session] = window.__originals, f = window.__nativeFixture;
     const { control, feature } = f.sessions.get(session.control.sessionId);
@@ -330,7 +330,7 @@ async function stoppedIssue(page, started = true, interrupted = false) {
       status: 'required', requirements: Array.from({ length: 14 }, (_, i) => ({ kind: 'human_request',
         request_key: `decision-${i}`, request_version: 'v1', waiting_since: '2026-12-01T00:00:00Z',
         work_group_id: `waiting-${i}` })) };
-    const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: 'issue_lifecycle', owner_revision: 23,
+    const work = terminalWork(1, 18, { run_mode: 'issue-run', owner: workOwner, owner_revision: ownerRevision,
       work_id: { kind: 'issue', id: binding.issue_run_id }, started_event_id: started ? 2 : 0,
       ...(interrupted && { owner: 'issue_stage_control', state: 'suspended', outcome: 'interrupted', interruption_event_id: 18 }),
       ...(!started && { state: 'instruction_admitted', execution_id: '' }) });
@@ -338,7 +338,7 @@ async function stoppedIssue(page, started = true, interrupted = false) {
     f.notify(session.control.sessionId, 'work.changed', { change: 'created', work });
     await session.control.fresh();
     await session.control.work.refreshInventory();
-  }, { started, interrupted });
+  }, { started, interrupted, workOwner, ownerRevision });
 }
 
 for (const started of [true, false]) {
@@ -363,6 +363,27 @@ for (const started of [true, false]) {
     await cleanup(page);
   });
 }
+
+test('Recovered Issue admission allows restart only with current suspended ownership evidence', async ({ page }) => {
+  await stoppedIssue(page, false, false, 'issue', 24);
+  const decisions = await page.evaluate(async () => {
+    const [session] = window.__originals, { control } = window.__nativeFixture.sessions.get('pty-1');
+    const o = control.observation;
+    Object.assign(o.issue_run_user_action, { status: 'not_required', requirements: [] });
+    const sample = async (activity, revision, status = 'absent') => {
+      control.activity = activity;
+      for (const signal of [o.issue_run_execution, o.issue_run_execution_ownership, o.issue_run_user_action])
+        signal.state_revision = revision;
+      o.issue_run_execution_ownership.status = status;
+      await session.control.fresh();
+      return session.actions.restart;
+    };
+    return [await sample('suspended', 23), await sample('idle', 24), await sample('suspended', 25, 'present'),
+      await sample('suspended', 26), session.actions.reservedRestart];
+  });
+  expect(decisions).toEqual(['deferred', 'deferred', 'deferred', 'available', 'deferred']);
+  await cleanup(page);
+});
 
 test('newer stopped Issue evidence supersedes only an older lifecycle start', async ({ page }) => {
   await stoppedIssue(page);

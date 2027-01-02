@@ -146,6 +146,44 @@ async function shot(panel, info, name) {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
+test('Issue incomplete without incident stops root and clock, then follows resume across revisions', async ({ page }, info) => {
+  const root = activity('i', 'issue', 'issue_run', { run_id: 'current' }, '', null, 'pending');
+  await install(page, [root]);
+  const marker = page.locator('.runner-row .status-dot');
+  const state = page.locator('.execution-activity .execution-state').first();
+  await page.evaluate(async () => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture, { control, feature } = f.sessions.get('pty-1');
+    feature.config.current.run_mode = 'issue-run';
+    control.activity = 'idle';
+    control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
+      issue_run_id: 'current', status: 'not_required', state_revision: 7, requirements: [] };
+    Object.assign(control.observation.execution, { work_blocking_reason: 'Dependency incomplete', work_next_command: '/resume' });
+    await f.publish('pty-1');
+    f.notify('pty-1', 'work.changed', { change: 'created', work: terminalWork(1, 2, { run_mode: 'issue-run',
+      work_id: { kind: 'issue', id: 'current' }, owner_revision: 7, state: 'suspended', outcome: 'incomplete',
+      started_event_id: 1, interruption_event_id: 0 }) });
+  });
+  await expect(marker).toHaveAccessibleName('Suspended');
+  await expect(state).toHaveText('Blocked');
+  await expect(page.locator('.execution-activity')).toContainText('Dependency incomplete');
+  const elapsed = page.locator('.execution-activity .execution-time').first();
+  await expect(elapsed).toHaveText('00:35');
+  await shot(page.locator('body'), info, 'incomplete');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    control.activity = 'running';
+    control.observation.issue_run_execution_ownership = { schema_version: 'issue-run-execution-ownership-v1',
+      status: 'present', issue_run_id: 'current', state_revision: 8 };
+    await f.publish('pty-1');
+  });
+  await commit(page, activity('i', 'issue', 'issue_run', { run_id: 'current' }));
+  await expect(marker).toHaveAccessibleName('Running');
+  await expect(state).toHaveText('Running');
+  await expect(elapsed).not.toHaveText('00:35');
+  await shot(page.locator('body'), info, 'resumed');
+});
+
 test('Issue handoffs preserve live siblings and distinguish verification from preparation', async ({ page }, info) => {
   const root = activity('i', 'issue', 'issue_run', { run_id: 'ir-9' });
   const group = activity('a', 'work_group', 'WG1', { work_group_id: 'WG1' }, '', 'i');

@@ -468,6 +468,11 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               return { state: 'submitted', id, generation: fixture.features.generation };
             }
             else if (exact && outcome === 'recovered') {
+              if (exact.effective) {
+                Object.assign(fixture.config.current, exact.effective);
+                session.control.observation.attention.account_setup_required = false;
+                session.control.activity = 'suspended';
+              }
               fixture.config.current.run_mode = exact.runMode;
               if (exact.target !== undefined) fixture.config.current.target = exact.target;
               session.connectedRecovery = exact;

@@ -151,18 +151,17 @@ export class RunnerControl {
       const { issue_run_user_action: action, issue_run_execution: interpreter,
         issue_run_execution_ownership: owner } = observation;
       const signals = [action, interpreter, owner].filter(signal => signal?.issue_run_id);
-      if (signals.some(signal => signal?.issue_run_id !== signals[0]?.issue_run_id
-        || signal?.state_revision != null && signals[0]?.state_revision != null
-          && signal.state_revision !== signals[0].state_revision))
+      const id = signals[0]?.issue_run_id;
+      if (signals.some(signal => signal?.issue_run_id !== id))
         return { activity: 'unknown' as const, observation: undefined };
-      // Work can reach the Hub before the matching Activity. Command readiness
-      // cannot resolve an interruption at the same or an earlier Issue revision.
-      if (activity === 'idle') {
-        const stop = this.work.interruptedIssue;
-        if (stop?.interruption_event_id && stop.started_event_id && signals.every(signal =>
-          signal?.issue_run_id === stop.work_id?.id && (signal?.state_revision ?? 0) <= stop.owner_revision))
-          return { activity: 'suspended' as const, observation };
-      }
+      // Runner projects aggregate activity. Compare revisions only when joining separate Work evidence.
+      const stop = this.work.stoppedIssue;
+      const current = stop && id && stop.work_id?.id === id && signals.every(signal =>
+        signal?.state_revision == null || signal.state_revision <= stop.owner_revision) ? stop : undefined;
+      if (activity === 'idle' && current)
+        return { activity: 'suspended' as const, observation, stop: current };
+      if (activity === 'suspended' || activity === 'mixed' || activity === 'attention')
+        return { activity, observation, stop: current };
     }
     return { activity, observation };
   }
@@ -393,12 +392,15 @@ export class RunnerControl {
   }
   get recoveryIdle() {
     const { observation, activity, deliveryIncomplete } = this.snapshot;
-    return !!this.authenticatedConnection && this.observationFresh && activity === 'idle' && !deliveryIncomplete
+    const setup = observation?.attention.account_setup_required;
+    return !!this.authenticatedConnection && this.observationFresh && !deliveryIncomplete
+      && (activity === 'idle' || activity === 'attention' && setup === true)
       && observation?.execution.lifecycle_state === 'INTERACTIVE_READY' && !observation.execution.owned_execution_alive
       && !observation.execution.workflow_kind && observation.attention.suspension_status === 'inactive'
       && !observation.attention.foreground_interaction_active && !observation.attention.restart_confirmation_required
-      && !observation.attention.termination_confirmation_active && !observation.attention.account_setup_required
-      && !observation.attention.awaiting_user_command_reason && !this.otherControlBusyWithoutRecovery()
+      && !observation.attention.termination_confirmation_active
+      && (!observation.attention.awaiting_user_command_reason || observation.attention.account_setup_required)
+      && !this.otherControlBusyWithoutRecovery()
       && !this.assignmentLocked && !this.attachments.locked && !this.config.busy && !this.work.writing && !this.brief.busy;
   }
   get connectionFailed() { return this.snapshot.state === 'disconnected'; }

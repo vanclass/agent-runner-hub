@@ -549,13 +549,13 @@ export class RunnerWork {
   hasLiveObservation(attempt: WorkAttempt) {
     return this.liveObservations.has(attempt);
   }
-  get interruptedIssue() {
+  get stoppedIssue() {
     if (this.closed || this.inventoryUnverified || !same(this.identity, this.transport.identity())) return;
     // Include restored inventory. Zero identifies an earlier stop, not a new incident.
     const owner = this.instructionOwner('issue-run');
     if (!owner || owner.uncertain) return;
     const { work } = owner;
-    if (work.state !== 'suspended' || work.outcome !== 'interrupted') return;
+    if (work.state !== 'suspended' || !['interrupted', 'incomplete'].includes(work.outcome)) return;
     return work;
   }
   get latestLiveAllocation() {
@@ -693,7 +693,7 @@ export class RunnerWork {
   get restartEvidence() {
     return this.restartEvidenceFor();
   }
-  restartEvidenceFor(absent?: { issue_run_id: string; state_revision: number }) {
+  restartEvidenceFor(absent?: { issue_run_id: string; state_revision: number }, suspended = false) {
     if (this.closed) return 'unverified';
     const incomplete = this.inventoryUnverified || this.discoveryFailed
       || !this.discoverySupported || !this.coverage || !this.inventoryVerified;
@@ -706,10 +706,13 @@ export class RunnerWork {
         // Work newer than the authenticated absence or from another operation.
         const work = attempt.work;
         if (incomplete || !absent || !same(attempt.identity, this.identity) || !same(this.identity, this.transport.identity())
-          || work?.owner !== 'issue_lifecycle' || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
+          || !work || work.run_mode !== 'issue-run' || work.work_id?.kind !== 'issue'
           || work.work_id.id !== absent.issue_run_id || !positive(work.owner_revision)
           || work.owner_revision > absent.state_revision
           || work.outcome !== 'pending' || !['active', 'instruction_admitted'].includes(work.state)) return state;
+        // Rebinding detached Issue Work restores the admission owner without starting execution.
+        if (work.owner !== 'issue_lifecycle' && !(suspended && work.owner === 'issue'
+          && work.state === 'instruction_admitted')) return state;
         attention = true;
       } else if (state === 'attention') attention = true;
       if (state === 'unverified') uncertain = true;

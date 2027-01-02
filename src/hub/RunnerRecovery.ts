@@ -154,15 +154,22 @@ const recoveryMessages = {
   partial: 'lifecycle.recoveryOutcome.partial',
 } as const satisfies Record<Exclude<RecoveryOutcome, 'recovered'>, string>;
 
+function recoveryDiagnostics(result?: FeatureResult) {
+  const reply = record(result?.reply) ? result.reply : {};
+  return [...new Set([result?.decodeError, ...result?.diagnostics ?? [], reply.message,
+    reply.actual_result, reply.recommended_next_action].filter(line => typeof line === 'string' && line))].join('\n');
+}
+
 export function recoveryDetail(failure: RunnerRecovery['failure']): HubText | undefined {
   if (!failure) return;
   const cause = failure.code === 'RECOVERY_DISCOVERY_INCOMPLETE' ? 'lifecycle.recoveryDiscoveryIncomplete'
     : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome];
+  const code = failure.detail ? [failure.code, failure.detail].join('\n') : failure.code;
   return msg('lifecycle.recovery', {
     cause: msg(cause),
     code: failure.evidenceCode ? msg('lifecycle.recoveryEvidence', {
-      code: failure.code, evidence: failure.evidenceCode,
-    }) : failure.code,
+      code, evidence: failure.evidenceCode,
+    }) : code,
   });
 }
 
@@ -191,7 +198,7 @@ export class RunnerRecovery {
   private unmatchedConnected?: ReturnType<RunnerRecovery['connectedResult']>;
   private protectRetainedReference = false;
   code?: string;
-  failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string; evidenceCode?: string }>;
+  failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string; evidenceCode?: string; detail?: string }>;
   private restorationFailed = false;
   restorationResult?: 'recovered' | NonNullable<RunnerRecovery['failure']>;
   readonly retiredTargets = new Set<string>();
@@ -437,7 +444,7 @@ export class RunnerRecovery {
     if (this.closed || !ready || !snapshot || this.waiting || this.restoring || this.explicitOperation) return;
     this.lateReceipt?.(snapshot);
     if (this.pending) {
-      if (runMode && !this.connects(runMode)) {
+      if (this.saved?.state !== 'eligible' && runMode && !this.connects(runMode)) {
         this.protectRetainedReference = true;
         const saved = this.saved!;
         const outcome = recoveryOutcomes.find(value => value === saved.state);
@@ -594,17 +601,16 @@ export class RunnerRecovery {
     const reply = this.accepted(result);
     if (reply?.lifecycle_version === 1 && same(reply.reference, reference)) return reply;
   }
-  private availableForRecovery(reply: Awaited<ReturnType<RunnerRecovery['observeExact']>>, reference: WorkloadReference) {
-    return reply?.authoritative === true && reply.ownership === 'available' && reply.terminal === false
-      && reply.eligibility === 'eligible' && reply.run_mode === reference.family
-      && (reply.disposition === 'suspended' || reference.family === 'task-run' && reply.disposition === 'incomplete');
+  private manualOperation(candidate: DetachedRecovery, snapshot: FeatureSnapshot) {
+    return candidate.project && candidate.reference.family === 'task-run' && snapshot.interaction
+      && snapshot.recovery?.operations.includes('recovery.adopt') ? 'recovery.adopt' : 'recovery.recover';
   }
   get recoverableLast() {
     const candidate = this.detached, cap = this.snapshot?.recovery;
-    if (!this.closed && !this.busy && !this.awaitingReceipt && this.contextReconciled && !this.saved?.reference && candidate
-      && candidate.state !== 'detaching' && cap?.version === 1 && cap.lifecycle_version === 1
-      && cap.families?.includes(candidate.reference.family) && cap.operations.includes('recovery.observe')
-      && cap.operations.includes('recovery.recover')) return candidate;
+    if (!this.closed && !this.busy && !this.awaitingReceipt && !this.saved?.reference && candidate
+      && (candidate.state === 'detached' || candidate.state === 'recovering' && this.contextReconciled)
+      && cap?.version === 1 && cap.families?.includes(candidate.reference.family)
+      && this.snapshot && cap.operations.includes(this.manualOperation(candidate, this.snapshot))) return candidate;
   }
   get lastDetachedTask() {
     const candidate = this.detached;
@@ -618,12 +624,6 @@ export class RunnerRecovery {
       ? saved?.runMode && { runMode: saved.runMode, state: 'eligible' as const } : saved;
     this.resolve(detached.reference, 'detach');
     this.commit(retained, null, true);
-  }
-  async inspectLast(candidate: DetachedRecovery): Promise<boolean> {
-    if (this.recoverableLast !== candidate) return false;
-    const reply = await this.observeExact(candidate.reference);
-    return this.recoverableLast === candidate
-      && this.availableForRecovery(reply, candidate.reference);
   }
   async release(selection: DetachSelection, current: () => boolean,
     detach: () => Promise<ReleaseOutcome | ReleaseReceipt>, recent?: ExportSelection, reconcile = false) {
@@ -693,16 +693,17 @@ export class RunnerRecovery {
   async recoverLast(candidate: DetachedRecovery, connectionGeneration: number,
     current: () => boolean, idle: () => boolean): Promise<HubText> {
     const snapshot = this.snapshot, epoch = this.epoch, { reference } = candidate;
-    if (!snapshot || this.waiting || !current() || this.recoverableLast !== candidate)
+    if (!snapshot || !current() || this.recoverableLast !== candidate)
       return msg('tabMenu.recoverLastUnavailable');
     const operation = this.explicitOperation = {};
     this.changed();
     try {
-      const eligibility = await this.observeExact(reference);
-      if (!current() || !idle() || !this.valid(epoch, snapshot.generation) || this.detached !== candidate
+      // Reads already using this connection own the outstanding receipt until they settle.
+      const read = this.capturing ?? this.lastInspection?.result;
+      if (read) await read;
+      if (!current() || !idle() || this.waiting || !this.valid(epoch, snapshot.generation)
+        || this.detached !== candidate || this.saved?.reference
         || this.deferred && this.connectedResult(this.deferred).context?.reference)
-        return msg('tabMenu.recoverLastUnavailable');
-      if (!this.availableForRecovery(eligibility, reference))
         return msg('tabMenu.recoverLastUnavailable');
       if (!this.commit(this.saved, { ...candidate, state: 'recovering' })) return '';
       return await this.recoverDetached(reference, snapshot, epoch, connectionGeneration, current);
@@ -722,8 +723,7 @@ export class RunnerRecovery {
     let requestId: number | undefined;
     const project = this.detached?.project;
     const fields = { api_version: 1, reference, ...options, connection_generation: connectionGeneration } as const;
-    const request: RecoveryRequest = project && reference.family === 'task-run' && snapshot.interaction
-      && snapshot.recovery?.operations.includes('recovery.adopt')
+    const request: RecoveryRequest = project && this.manualOperation(intent, snapshot) === 'recovery.adopt'
       ? { ...fields, operation: 'recovery.adopt', project }
       : { ...fields, operation: 'recovery.recover' };
     const result = await this.request(request, generation, id => { requestId = id; });
@@ -750,9 +750,16 @@ export class RunnerRecovery {
     const connected = await this.reconcileCurrent(snapshot, epoch);
     if (!current() || !this.valid(epoch, generation)) return msg('tabMenu.recoverLastUnknown');
     if (this.confirmManualFromCurrent(connected)) return '';
-    if (intent === this.detached) this.notifications?.publish(intent, {
-      tone: 'warning', text: msg('tabMenu.recoverLastUnknown'), uncertainty: 'manual', workloadTarget: referenceKey(reference),
-    });
+    if (intent === this.detached) {
+      const reply = this.exactRecoveryReply(result, reference);
+      const diagnostic = [this.failureCode(reply, result?.code || ''), reply?.evidence_code,
+        recoveryDiagnostics(result)].filter(Boolean).join('\n');
+      const message = msg('tabMenu.recoverLastUnknown');
+      this.notifications?.publish(intent, {
+        tone: 'warning', text: diagnostic ? msg('runtime.withDiagnostic', { message, diagnostic }) : message,
+        uncertainty: 'manual', workloadTarget: referenceKey(reference),
+      });
+    }
     return '';
   }
   private settleManual(reference: WorkloadReference, options: ReplayOptions, result?: FeatureResult) {
@@ -769,13 +776,16 @@ export class RunnerRecovery {
       if (same(this.detached?.reference, reference))
         this.commit(this.saved, { ...this.detached, reference, state: 'detached' }, true);
       if (reply?.recovery_status === 'cancelled') return '';
-      return msg('tabMenu.recoverLastFailed', { code: this.failureCode(reply, result?.code || 'RECOVERY_UNAVAILABLE') });
+      const code = this.failureCode(reply, result?.code || 'RECOVERY_UNAVAILABLE');
+      return msg('tabMenu.recoverLastFailed', {
+        code: [code, reply?.evidence_code, recoveryDiagnostics(result)].filter(Boolean).join('\n'),
+      });
     }
   }
   private confirmManualFromCurrent(connected?: ReturnType<RunnerRecovery['connectedResult']>) {
     const { context, lifecycle } = connected ?? {};
     if (this.detached?.state !== 'recovering' || !context?.reference || !same(context.reference, this.detached.reference)
-      || lifecycle?.disposition !== 'suspended' || !eligibleForAdoption(lifecycle)) return false;
+      || !eligibleForAdoption(lifecycle)) return false;
     this.confirmAdoption(context, lifecycle, true);
     return true;
   }
@@ -923,7 +933,9 @@ export class RunnerRecovery {
         return;
       }
     }
-    if (cap?.version !== 1 || !cap.operations.includes('recovery.recover')) {
+    const product = isProduct(reference);
+    if (cap?.version !== 1 || !cap.operations.includes(product ? 'recovery.adopt' : 'recovery.recover')
+      || product && !snapshot.interaction) {
       this.failRestoration('unverified', 'RECOVERY_UNSUPPORTED', state === 'attempting' || state === 'partial');
       return;
     }
@@ -943,20 +955,20 @@ export class RunnerRecovery {
     return current;
   }
   private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, evidenceCode?: string,
-    target = this.busy || this.protectRetainedReference ? referenceKey(this.saved?.reference) : undefined) {
+    target = this.busy || this.protectRetainedReference ? referenceKey(this.saved?.reference) : undefined, detail?: string) {
     this.outcome = outcome;
     this.code = code;
     this.restorationFailed ||= this.pending || this.restoring || this.protectRetainedReference;
     if (this.failure?.outcome !== outcome || this.failure.code !== code
-      || this.failure.evidenceCode !== evidenceCode || this.failureTarget !== target)
-      this.failure = { outcome, code, ...(evidenceCode ? { evidenceCode } : {}) };
+      || this.failure.evidenceCode !== evidenceCode || this.failureTarget !== target || this.failure.detail !== detail)
+      this.failure = { outcome, code, ...(evidenceCode ? { evidenceCode } : {}), ...(detail ? { detail } : {}) };
     this.failureTarget = target;
     if ((this.pending || this.restoring || this.protectRetainedReference) && !this.restorationResult)
       this.restorationResult = this.failure;
   }
-  private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false, evidenceCode?: string) {
+  private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false, evidenceCode?: string, detail?: string) {
     if (this.commit({ ...this.saved, state: uncertain ? 'partial' : outcome, code }))
-      this.fail(outcome, code, evidenceCode);
+      this.fail(outcome, code, evidenceCode, undefined, detail);
   }
   private async adopt(reference: RecoveryReference, snapshot: FeatureSnapshot, epoch: number, refreshed = false): Promise<void> {
     const { generation } = snapshot;
@@ -965,8 +977,7 @@ export class RunnerRecovery {
     const options = this.replayOptions(reference, snapshot.recovery);
     let requestId: number | undefined;
     // Runner accepts a Product conversation only through adopt, which presents its own confirmation.
-    const request: RecoveryRequest = isProduct(reference) && snapshot.interaction
-      && snapshot.recovery?.operations.includes('recovery.adopt')
+    const request: RecoveryRequest = isProduct(reference)
       ? { operation: 'recovery.adopt', api_version: 1, reference }
       : { operation: 'recovery.recover', api_version: 1, reference, ...options };
     const result = await this.request(request, generation, id => { requestId = id; });
@@ -1026,7 +1037,7 @@ export class RunnerRecovery {
       }
       if (outcome === 'absent' && current?.context && !same(current.context.reference, reference)) {
         if (!this.commit(current.context)) return;
-        this.fail('absent', code, evidenceCode, referenceKey(reference));
+        this.fail('absent', code, evidenceCode, referenceKey(reference), recoveryDiagnostics(result));
         this.protectRetainedReference = false;
         this.deferred = undefined;
         this.applyConnected(current);
@@ -1038,7 +1049,8 @@ export class RunnerRecovery {
     // Runner's exact-selection reply precedes adoption. A missing or ambiguous receipt still leaves the effect open.
     const discoveryOnly = result?.state === 'outcome-unknown' && outcome === 'unverified'
       && reply?.owner_status === '' && reply.outcome_unknown === true && reply.code === 'RECOVERY_DISCOVERY_INCOMPLETE';
-    this.failRestoration(failure, code, !discoveryOnly && (reply?.outcome_unknown !== false || failure === 'partial'), evidenceCode);
+    this.failRestoration(failure, code, !discoveryOnly && (reply?.outcome_unknown !== false || failure === 'partial'),
+      evidenceCode, recoveryDiagnostics(result));
   }
   private exactRecoveryReply(result: FeatureResult | undefined, reference: RecoveryReference) {
     return result?.phase === 'completed' && ['accepted', 'rejected', 'outcome-unknown'].includes(result.state)
@@ -1102,11 +1114,12 @@ export class RunnerRecovery {
         timer: setTimeout(() => finish(), this.transport.completionMs) };
       void this.transport.submit(request).then(admission => {
         if (this.waiting?.finish !== finish) return;
-        if ('connection_generation' in request && request.connection_generation !== undefined && admission.state === 'not-sent') {
-          finish({ id: 0, feature: 'recovery', operation: request.operation, state: 'not-sent', admission: 'rejected' });
+        if (admission.state !== 'submitted') {
+          finish({ id: 0, feature: 'recovery', operation: request.operation, state: admission.state,
+            admission: admission.state === 'not-sent' ? 'not-sent' : 'unconfirmed', diagnostics: [admission.detail] });
           return;
         }
-        if (admission.state !== 'submitted' || admission.generation !== generation) finish();
+        if (admission.generation !== generation) finish();
         else {
           this.waiting.id = admission.id;
           admitted?.(admission.id);

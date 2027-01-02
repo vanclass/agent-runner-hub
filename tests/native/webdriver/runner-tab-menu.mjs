@@ -100,6 +100,8 @@ export async function recoverLastInTab(hub, runnerRoot, reference) {
     if (!receipt || !state?.fresh || !state.connectedLifecycle) return false;
     assert.equal(receipt.reply?.recovery_status, 'recovered', receipt.code);
     assert.deepEqual(receipt.reply.reference, reference);
+    assert.equal(snapshot.features.results.filter(r => r.operation === 'recovery.recover' && !before.has(r.id)).length, 1);
+    assert.equal(snapshot.features.results.some(r => r.operation === 'recovery.observe' && !before.has(r.id)), false);
     // The lifecycle observation can report in_use once this Runner holds the claim.
     if (snapshot.activity !== 'suspended') return false;
     assert.deepEqual(state.connectedLifecycle.reference, reference);
@@ -128,9 +130,9 @@ export async function recoverLastAfterRestart(browser, runnerRoot, { detached, r
 
 export function detachedHubReadiness(initialize) {
   let initialized = false;
-  return async browser => {
+  return async (browser, context) => {
     if (!initialized) {
-      await initialize(browser);
+      await initialize(browser, context);
       initialized = true;
     } else {
       await browser.waitUntil(() => browser.execute(() => document.readyState === 'complete'

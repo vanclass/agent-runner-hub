@@ -1279,17 +1279,95 @@ for (const [disposition, terminal, authoritative, ownership, eligibility] of [
   ['absent', false, false, 'unavailable', 'unknown'],
   ['in_use', false, true, 'in_use', 'eligible'],
   ['unverified', false, false, 'unavailable', 'unknown'],
-]) test(`Recover Last Workload withholds ${disposition} candidates`, async ({ page }) => {
+]) test(`Recover Last Workload lets Runner decide ${disposition} candidates`, async ({ page }) => {
   const exact = { ...contexts[2], observation: { disposition, terminal, authoritative, ownership, eligibility } };
   const detachedRecovery = { reference: exact.reference, state: 'detached' };
-  await seed(page, [undefined], { recoveryContexts: [exact] }, [{ detachedRecovery }]);
+  await seed(page, [undefined], { recoveryContexts: [exact],
+    recoveryResults: { 'pty-1': ownership === 'in_use' ? 'blocked' : 'absent' } }, [{ detachedRecovery }]);
   const target = page.locator('.runner-row');
   await expect(target.locator('.status-dot')).toHaveClass(/idle/);
+  await target.locator('.nav-row').click();
   const menu = await openTabMenu(target);
-  await expect.poll(() => operations(page)).toContain('recovery.observe');
-  await expect(menu.locator('[data-context-item="recoverLast"]')).toHaveCount(0);
+  await menu.locator('[data-context-item="recoverLast"]').click();
+  await expect(page.locator('.runner-output-diagnostic')).toContainText(
+    ownership === 'in_use' ? 'RECOVERY_IN_USE' : 'RECOVERY_NOT_FOUND');
+  expect(await operations(page)).not.toContain('recovery.observe');
   expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
-  expect(await calls(page)).toEqual([]);
+  expect(await calls(page)).toEqual([{ operation: 'recovery.recover', api_version: 1,
+    reference: exact.reference, connection_generation: 1 }]);
+});
+
+for (const [source, destination] of [[3, 2], [2, 3]]) test(
+  'Recent recovery restores ' + contexts[source].runMode + ' across modes without eligibility probes', async ({ page }) => {
+    const exact = contexts[source], other = contexts[destination];
+    const detachedRecovery = { reference: exact.reference, state: 'detached' };
+    await seed(page, [undefined], { recoveryContexts: [exact] }, [{ detachedRecovery }]);
+    const target = page.locator('.runner-row');
+    await expect(target.locator('.status-dot')).toHaveClass(/idle/);
+    await page.evaluate(async mode => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+      s.feature.config.current.run_mode = mode;
+      const cap = s.control.features.recovery;
+      cap.operations = cap.operations.filter(op => op !== 'recovery.observe');
+      await f.publish('pty-1');
+    }, other.runMode);
+    await target.locator('.nav-row').click();
+    const field = page.locator('.quick-grid button[name="mode"]');
+    await expect(field).toHaveText(source === 3 ? 'Task Run' : 'Issue Run');
+    await tabAction(target, 'recoverLast');
+    await expect.poll(async () => (await saved(page)).tabs[0].recovery?.reference).toEqual(exact.reference);
+    await expect(field).toHaveText(source === 3 ? 'Issue Run' : 'Task Run');
+    expect(await operations(page)).not.toContain('recovery.observe');
+    expect(await calls(page)).toEqual([{ operation: 'recovery.recover', api_version: 1,
+      reference: exact.reference, connection_generation: 1 }]);
+  });
+
+for (const provider of ['codex', 'claude']) test('Recovery replaces ' + provider + ' settings from Runner', async ({ page }) => {
+  const effective = { account: { agent_id: 'codex', profile_name: 'second' },
+    model: { id: 's2', reasoning_effort: 'high' }, target: 'project:Exact' };
+  const exact = { ...contexts[3], effective };
+  await seed(page, [undefined], { recoveryContexts: [exact], startupConfig: { 'pty-1': { provider } } },
+    [{ detachedRecovery: { state: 'detached', reference: issue } }]);
+  const target = page.locator('.runner-row');
+  await target.locator('.nav-row').click();
+  await expect(quickField(page, 'Account')).toHaveText('first');
+  if (provider === 'claude') await page.evaluate(async () => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    control.observation.attention.account_setup_required = true;
+    control.activity = 'attention';
+    await f.publish('pty-1');
+  });
+  await tabAction(target, 'recoverLast');
+  await expect(quickField(page, 'Provider')).toHaveText(/codex/i);
+  await expect(quickField(page, 'Account')).toHaveText('second');
+  await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
+  await expect(quickField(page, 'Model')).toHaveText('s2');
+  await expect(quickField(page, 'Reasoning effort')).toHaveText(/high/i);
+  await expect(target.locator('.status-dot')).toHaveAccessibleName('Suspended');
+  expect(await calls(page)).toHaveLength(1);
+});
+
+test('A missing saved profile preserves the current account, settings and retry target', async ({ page }) => {
+  const exact = contexts[2], detachedRecovery = { reference: exact.reference, state: 'detached' };
+  await seed(page, [undefined], { recoveryContexts: [exact], recoveryResults: { 'pty-1': 'queued' } }, [{ detachedRecovery }]);
+  const target = page.locator('.runner-row');
+  await target.locator('.nav-row').click();
+  await expect(quickField(page, 'Account')).toHaveText('first');
+  const settings = () => page.locator('.quick-grid button[name]').allTextContents();
+  const before = await settings();
+  await tabAction(target, 'recoverLast');
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await page.evaluate(async reference => {
+    const f = window.__nativeFixture, { control } = f.sessions.get('pty-1');
+    Object.assign(control.features.results.find(r => r.operation === 'recovery.recover'), {
+      phase: 'completed', state: 'rejected', reply: { reference, recovery_status: 'blocked', outcome_unknown: false,
+        code: 'TASK_RECOVERY_PROFILE_UNAVAILABLE', actual_result: "Required profile 'saved' is unavailable." } });
+    await f.publish('pty-1');
+  }, exact.reference);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText("Required profile 'saved' is unavailable.");
+  expect(await settings()).toEqual(before);
+  expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
+  await expect((await openTabMenu(target)).locator('[data-context-item="recoverLast"]')).toBeVisible();
 });
 
 test('Recover Last Workload survives a draft, rejection and independent allocation', async ({ page }) => {

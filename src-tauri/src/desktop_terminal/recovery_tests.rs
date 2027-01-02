@@ -42,6 +42,18 @@ fn explicit_workload_recovery_checks_native_connection_at_dispatch() {
     assert_eq!(wire["reference"], reference);
     assert_eq!(wire["connection_id"], hello()["connection_id"]);
     assert!(wire.get("connection_generation").is_none());
+
+    let id = wire["request_id"].as_u64().unwrap();
+    let mut result = packet(id, "accepted", "completed");
+    result["recovery_status"] = json!("recovered");
+    result["reference"] = reference;
+    result["run_mode"] = json!("task-run");
+    result["outcome_unknown"] = json!(false);
+    p.snapshot.observation_current = true;
+    p.response(result).unwrap();
+    assert!(!p.snapshot.observation_current, "pre-recovery settings must be refreshed");
+    p.snapshot.features.begin(id + 1, &features::Request::Recovery(recovery::Request::Current { api_version: 1 }));
+    assert!(p.snapshot.features.results.iter().any(|r| r.id == id && r.state == "accepted"));
 }
 fn lifecycle(reference: recovery::Reference) -> Value {
     let mut result = packet(1, "accepted", "completed");

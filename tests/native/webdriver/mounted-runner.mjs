@@ -664,6 +664,18 @@ export function mountedRunner(browser, operation, argument) {
           if (argument.session !== identity.session) return false;
           session.control.work.receive(argument.event);
           return true;
+        case 'restart-evidence': {
+          const { work, operations, snapshot } = session.control;
+          const observation = snapshot.observation;
+          return { decision: session.actions.restart, pending: operations.observedPending,
+            activity: snapshot.activity, fresh: session.control.observationFresh,
+            execution: observation?.execution, owner: observation?.issue_run_execution_ownership,
+            action: observation?.issue_run_user_action, interpreter: observation?.issue_run_execution,
+            restart: observation?.commands.find(command => command.text === '/restart'),
+            attempts: work.attempts.map(a => ({ status: work.attemptExecution(a), owner: a.work?.owner,
+              id: a.work?.work_id, revision: a.work?.owner_revision, state: a.work?.state, outcome: a.work?.outcome })),
+            menu: [...document.querySelectorAll('.hub-context-menu [data-context-item]')].map(el => el.dataset.contextItem) };
+        }
         case 'state': {
           const view = session.tabView;
           return { identity, process: view.status, activity: view.activity, assignmentAvailable: session.assignmentAvailable,

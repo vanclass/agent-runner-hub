@@ -14,7 +14,7 @@ export type Branch = {
 // Work explains a stopped record. Never create a row or override a running sample.
 function disposition(sample: ActivitySample, work?: WorkObservation): ActivitySample {
   const { kind, associations: a, status } = sample;
-  if (!work || !a.run_id || a.run_id !== work.work_id?.id || sample.elapsed?.running ||
+  if (work?.outcome !== 'interrupted' || !a.run_id || a.run_id !== work.work_id?.id || sample.elapsed?.running ||
       (a.run_mode && a.run_mode !== work.run_mode) || sample.settlement === 'settled' ||
       (kind !== 'issue' && kind !== 'work_group') || a.operation_category === 'auto_resume' ||
       !['failed', 'interrupted', 'blocked', 'suspended', 'pending'].includes(status) ||
@@ -33,11 +33,33 @@ function disposition(sample: ActivitySample, work?: WorkObservation): ActivitySa
   return { ...sample, status: 'interrupted', detail };
 }
 
-export function executionTree(records: ReadonlyMap<string, ActivitySample>, work?: WorkObservation) {
+type Presentation = import('./runnerControl').RunnerControl['activityPresentation'];
+
+function rootStatus(sample: ActivitySample, view?: Presentation): ActivitySample {
+  const { activity, observation, stop } = view ?? {};
+  const id = sample.associations.run_id;
+  if (!id || sample.parentage !== 'root' || sample.kind !== 'issue' || observation?.run_mode !== 'issue-run'
+    || id !== (observation.issue_run_user_action?.issue_run_id || observation.issue_run_execution?.issue_run_id
+      || observation.issue_run_execution_ownership?.issue_run_id)
+    || sample.associations.operation_category === 'auto_resume' || sample.settlement === 'settled'
+    || !['pending', 'waiting', 'running', 'suspended', 'blocked', 'interrupted'].includes(sample.status)) return sample;
+  const { work_blocking_reason, work_next_command } = observation.execution;
+  if (activity !== 'attention' && activity !== 'suspended') return sample;
+  let status = sample.status;
+  if (['pending', 'waiting', 'running'].includes(status)) {
+    status = activity === 'attention' ? 'waiting_for_input' : stop?.outcome === 'interrupted'
+      ? 'interrupted' : work_blocking_reason ? 'blocked' : 'suspended';
+  }
+  const detail = [...new Set([sample.detail, work_blocking_reason, work_next_command].filter(Boolean))].join(' · ');
+  return { ...sample, status, detail, elapsed: sample.elapsed && { ...sample.elapsed, running: false } };
+}
+
+export function executionTree(records: ReadonlyMap<string, ActivitySample>, view?: Presentation) {
   const nodes = new Map<string, Branch>();
   const roots: Branch[] = [];
   for (const sample of [...records.values()].sort(activityOrder)) {
-    nodes.set(sample.activity_id, { sample: disposition(sample, work), children: [], unresolved: false });
+    nodes.set(sample.activity_id, { sample: rootStatus(disposition(sample, sample.kind === 'work_group' || view?.activity === 'suspended'
+      ? view?.stop : undefined), view), children: [], unresolved: false });
   }
   for (const branch of nodes.values()) {
     const { parentage, parent_id } = branch.sample;

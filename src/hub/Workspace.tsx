@@ -73,7 +73,7 @@ export function Workspace({ returnToProduct, runner, session, ownsLog, installat
     </section>
     {!singleEntry && session?.supportsActivityPanel &&
       <ExecutionActivity key={workspaceKey} activity={session.presentation.pages.activity} minimized={minimized}
-        interruption={session.control.work.interruptedIssue}
+        presentation={session.control.activityPresentation}
         resume={session.groupResumes.presentation()} />}
     </div>
     {singleEntry ? <SingleEntryQuickSettings entry={entry} onSelectRunner={onSelectRunner} installationRoot={installation?.root} />

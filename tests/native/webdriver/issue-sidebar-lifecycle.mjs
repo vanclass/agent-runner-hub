@@ -543,6 +543,7 @@ async function executionStatus(browser, binding) {
 }
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
+  const sidebar = !removalPresentation;
   const correction = removalPresentation === 'correction';
   const validation = correction || removalPresentation === 'validation';
   const statusProbe = removalPresentation === 'status';
@@ -568,7 +569,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
     presentation: removalPresentation || displayedActivity ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
-      producer = await stageProducer(source, installation, completion || activity);
+      producer = await stageProducer(source, installation, completion || activity || sidebar);
       if (activity) {
         producer.pythonSha256 = digest(await fs.readFile(path.join(producer.envRoot, 'Scripts/python.exe')));
         await fs.writeFile(path.join(installation, 'signals/retained'), '', { flag: 'wx' });
@@ -810,6 +811,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
             if (correction) return await checkCorrection(browser, hub, { root, signals, binding, connection, toast,
               tabName, sound, producer, executableSha256, initial, executionMs });
             observed('started', { initial, activity: await activity(initial.work_id.id, null, true) });
+            captures = await fs.mkdtemp(path.resolve('temp/native-probe/issue-interruption-'));
+            observed('captures', captures);
             for (let pass = 1; pass <= 2; pass++) {
               let stop;
               let last, progressed = performance.now();
@@ -858,6 +861,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
               assert.deepEqual(worker.executions, [worker.invocation]);
               assert.ok(worker.digest && worker.handoff);
               const panel = await activity(worker.issue, worker.group, false);
+              await browser.saveScreenshot(path.join(captures, 'stopped-' + pass + '.png'));
               const repeated = await mountedRunner(browser, 'state');
               assert.equal(repeated.work.interruption_event_id, incident);
               await popup();
@@ -875,6 +879,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
                   && resumed.work.event_id > work.event_id;
               }, 'Original interruption was not retired', subagentCompletionMs);
               const active = await activity(worker.issue, worker.group, true).catch(error => ({ error: error.message }));
+              await browser.saveScreenshot(path.join(captures, 'resumed-' + pass + '.png'));
               interruptions.at(-1).resume = { work: resumed.work, sidebar: resumed.sidebar, active };
               observed('resumed-' + pass, { work: resumed.work, sidebar: resumed.sidebar, active });
               await fs.writeFile(path.join(signals, 'continue-' + pass), '', { flag: 'wx' });

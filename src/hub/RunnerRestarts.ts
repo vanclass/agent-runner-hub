@@ -64,7 +64,7 @@ export function restartDecision(control: Pick<RunnerSession['control'],
   // An existing reservation still requires whole-Work settlement.
   const evidence = !reserved && !settling && current && ownership?.status === 'absent'
     && execution.owned_execution_alive === false && execution.lifecycle_state
-    ? control.work.restartEvidenceFor(ownership) : control.work.restartEvidence;
+    ? control.work.restartEvidenceFor(ownership, activity === 'suspended') : control.work.restartEvidence;
   if (evidence === 'running') return 'deferred';
   if (!current || evidence === 'unverified' || ownership?.status === 'unknown' || activity === 'unknown')
     return 'unverified';

@@ -182,7 +182,7 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
     return record
 
 
-def seed_issue_retry(issue_root, target):
+def seed_issue_retry(issue_root, target, *, incomplete=False):
     from runner.configuration.target_scm import TargetScmIdentity
     from runner.issue_run.owners import IssueRunArtifactStore, IssueRunPathAuthority
     from runner.issue_run.state import digest_json, load_issue_run_state
@@ -203,6 +203,12 @@ def seed_issue_retry(issue_root, target):
     for group in groups:
         group.worker_reasoning = authorities[group.work_group_id]
     execution = groups[2].execution
+    if incomplete:
+        from runner.issue_run.lifecycle_engine import PHASE_WORK_GROUP_BLOCKED
+        execution.phase = PHASE_WORK_GROUP_BLOCKED
+        dump_json(IssueRunPaths(issue_root).state_path, encode_issue_run_state(state))
+        assert load_issue_run_state(issue_root).work_group_collection.work_groups[2].execution.phase == PHASE_WORK_GROUP_BLOCKED
+        return
     control = execution.stage_control
     control.status = "retry_in_progress"
     payload = {"schema_version": "issue-run-stage-suspension-v2", "issue_run_id": issue_root.name,
@@ -346,7 +352,7 @@ def cleanup(root, storage, record, fresh):
 
 
 def run(root, identity, operation, args):
-    existing = operation == "selected-actions" and args == ["workload-existing-recovery"]
+    existing = operation == "selected-actions" and args in (["workload-existing-recovery"], ["isolated-issue-tab"], ["isolated-incomplete"])
     if operation == "seed-settlement-batch" or existing:
         import os
         from runner.configuration.runner_settings import capture_agent, persist_agent, runner_settings_path
@@ -366,7 +372,8 @@ def run(root, identity, operation, args):
 
         if existing:
             (root / "local/profiles/codex/accounts/fixture").mkdir(parents=True)
-            return run(root, identity, operation, ["workload-issue-recovery"])
+            case = {"isolated-issue-tab": "issue-tab-detach", "isolated-incomplete": "issue-tab-incomplete"}
+            return run(root, identity, operation, [case.get(args[0], "workload-issue-recovery")])
         record = seed(root, identity, include_settlement=True, settlement_count=2)
         rows, _, _ = WorkloadActionDiscovery(RunnerStoragePaths(root)).settle(record["target"])
         selections = {row["workload"]["identity"]: row["selection"] for row in rows if row["eligible"]}
@@ -386,14 +393,14 @@ def run(root, identity, operation, args):
             seed_issue_pause(issue, identity)
             (issue / "terminal_history.txt").write_bytes(
                 "".join(f"Earlier diagnostic {index:03d}\n" for index in range(100)).encode())
-        if args in (["issue-tab-detach"], ["issue-tab-neighbor"]):
+        if args in (["issue-tab-detach"], ["issue-tab-neighbor"], ["issue-tab-incomplete"]):
             from runner.recovery.lifecycle import observe_lifecycle
             from runner.workload_management.actions import WorkloadActionDiscovery
 
             storage = RunnerStoragePaths(root)
             issue = storage.resolve_issue_run_root(record["original"])
-            if args == ["issue-tab-detach"]:
-                seed_issue_retry(issue, record["target"])
+            if args != ["issue-tab-neighbor"]:
+                seed_issue_retry(issue, record["target"], incomplete=args == ["issue-tab-incomplete"])
             else:
                 seed_issue_pause(issue, identity)
             rows, diagnostics, complete = WorkloadActionDiscovery(storage).recover("issue_runs", None, None)

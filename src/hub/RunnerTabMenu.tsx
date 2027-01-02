@@ -10,7 +10,7 @@ import type { RunnerSessions } from './RunnerSessions';
 import { detachTabWork, interruptContext, runTabFinalize, runTabWork } from './runnerTabWork';
 import type { DetachDecision, DetachInspection } from './RunnerDetach';
 import { same } from './runnerConfigContract';
-import type { DetachedRecovery, RecoveryReference } from './RunnerRecovery';
+import type { RecoveryReference } from './RunnerRecovery';
 import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
 import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest, type SettlementSource } from './workloadManagement';
@@ -129,9 +129,6 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [attempt, retry] = useState(0);
   const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; session: RunnerSession; key: string; decision: DetachDecision }>();
-  const [manualRecovery, setManualRecovery] = useState<{
-    anchor: ContextMenuAnchor; candidate: DetachedRecovery; connection: string;
-  }>();
   const descriptionId = useId();
   // The items depend on session state that the row does not present.
   useSyncExternalStore(anchor ? controls.subscribe : closed, () => anchor ? controls.revision(id) : 0);
@@ -140,7 +137,6 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
   const origin = useMemo(() => ({ session, authenticated, report: session?.actions.work?.report, binding: session?.control.typedRun.currentDesignBinding }), [anchor, id]);
-  const recoveryConnection = authenticated && JSON.stringify(authenticated);
   const connection = anchor && !session?.control.detachments.pending && session?.control.detachments.key;
   useEffect(() => {
     if (!anchor || !session || !connection) return;
@@ -151,14 +147,6 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     });
     return () => { open = false; };
   }, [anchor, session, connection, attempt, id, controls]);
-  useEffect(() => {
-    if (!anchor || !session || !candidate || !recoveryConnection) return;
-    let open = true;
-    void session.control.recovery.inspectLast(candidate).then(available => {
-      if (open && available) setManualRecovery({ anchor, candidate, connection: recoveryConnection });
-    });
-    return () => { open = false; };
-  }, [anchor, session, candidate, recoveryConnection]);
   const closeConfirmation = () => setConfirmation(undefined);
   if (confirmation) {
     const { session, invoker } = confirmation;
@@ -279,8 +267,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       }), keepOpen: true,
     });
   }
-  if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
-    && manualRecovery.connection === recoveryConnection && restart !== 'running') {
+  if (session && authenticated && candidate && restart !== 'running') {
     const connection = authenticated;
     workload.push(item('recoverLast', 'tabMenu.recoverLast', () => {
       const current = () => controls.get(id) === session && same(connection, session.control.authenticatedConnection);

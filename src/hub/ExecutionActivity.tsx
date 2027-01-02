@@ -133,8 +133,8 @@ function Row({ branch, depth, expanded, toggle, summary, version, resume }: RowP
   </Tag>;
 }
 
-export const ExecutionActivity = memo(function ExecutionActivity({ activity, minimized, resume, interruption }: {
-  interruption?: import('./runnerWork').WorkObservation;
+export const ExecutionActivity = memo(function ExecutionActivity({ activity, minimized, resume, presentation }: {
+  presentation?: import('./runnerControl').RunnerControl['activityPresentation'];
   resume?: RowProps['resume'];
   activity: Source; minimized: boolean;
 }) {
@@ -142,7 +142,7 @@ export const ExecutionActivity = memo(function ExecutionActivity({ activity, min
   const snapshot = useSyncExternalStore(activity.subscribe, activity.getSnapshot);
   useLayoutEffect(() => activity.mount(), [activity]);
   const records = snapshot?.records;
-  const tree = useMemo(() => records && executionTree(records, interruption), [records, interruption]);
+  const tree = useMemo(() => records && executionTree(records, presentation), [records, presentation]);
   const [, refresh] = useReducer(n => n + 1, 0);
   const saved = disclosures.get(activity);
   const sameStream = saved && saved.stream === snapshot?.stream;
